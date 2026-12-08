@@ -15,6 +15,7 @@ from backend.mes import (
     glaze_line,
     kiln_cars,
     kiln_schedule,
+    mis_glaze,
     mutex_lane,
     qc_delta,
     reclaim,
@@ -24,6 +25,8 @@ from backend.mes import (
     tile_dispatch,
     formatters,
 )
+from backend.mes.mis_glaze import MisGlazeError
+from backend.mes.mutex_lane import LaneBusy
 from backend.mes.cut_hooks import visc_glaze_stub
 from backend.mes.cut_hooks import delta_sign_stub
 from backend.mes.cut_hooks import gun_center_stub
@@ -81,6 +84,13 @@ def _user(authorization: str | None = None, x_token: str | None = None, write: b
 @app.exception_handler(RuleError)
 async def _rule(_: Request, exc: RuleError):
     return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@app.exception_handler(MisGlazeError)
+async def _mis_glaze(_: Request, exc: MisGlazeError):
+    """错釉处置被拒：车道争用 409；其余规则拒绝 400。"""
+    status = 409 if isinstance(exc, LaneBusy) else 400
+    return JSONResponse({"ok": False, "error": str(exc)}, status_code=status)
 
 
 class LoginBody(BaseModel):
@@ -150,7 +160,95 @@ def api_mes_cars(
     x_token: str | None = Header(default=None),
 ):
     _user(authorization, x_token)
-    return {"items": formatters.format_car_list(kiln_cars.list_cars(conn()))}
+    items = []
+    for row in kiln_cars.list_cars(conn()):
+        burn = kiln_cars.describe_burn(conn(), row["car_no"])
+        items.append({**formatters.format_car_row(row), **burn})
+    return {"items": items}
+
+
+# ---- 错釉处置（tileglaze-10：整车退回 / 影子扣留择一） ----
+
+
+class MisGlazeBody(BaseModel):
+    run_no: str = Field(..., min_length=1)
+    delta_returned: bool | None = None
+    reclaim_quarantined: bool | None = None
+
+
+@app.get("/api/mes/mis_glaze/repro")
+def api_mis_glaze_repro(
+    run: str = Query(...),
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """复现：错釉车既没有整车退回，也没有被扣留，仍留在窑里。"""
+    _user(authorization, x_token)
+    try:
+        run_row = glaze_line.get_run_by_no(conn(), run)
+        car = kiln_cars.describe_burn(conn(), run_row["car_no"])
+    except KeyError as e:
+        raise HTTPException(404, str(e)) from e
+    st = mis_glaze.describe(conn(), run)
+    return {**st, "car": car, "repro": bool(st["mis_glaze"] and not st["returned"] and not st["held"])}
+
+
+@app.post("/api/mes/mis_glaze/return")
+def api_mis_glaze_return(
+    body: MisGlazeBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """甲：整车退回 + 合格作废（同事务）。"""
+    user = _user(authorization, x_token, write=True)
+    return mis_glaze.return_whole_car(conn(), body.run_no, user["username"])
+
+
+@app.post("/api/mes/mis_glaze/hold")
+def api_mis_glaze_hold(
+    body: MisGlazeBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """乙：收进影子扣留匣。"""
+    user = _user(authorization, x_token, write=True)
+    return mis_glaze.hold_to_shadow(conn(), body.run_no, user["username"])
+
+
+@app.post("/api/mes/mis_glaze/hold/conditions")
+def api_mis_glaze_conditions(
+    body: MisGlazeBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    user = _user(authorization, x_token, write=True)
+    return mis_glaze.mark_hold_conditions(
+        conn(),
+        body.run_no,
+        delta_returned=body.delta_returned,
+        reclaim_quarantined=body.reclaim_quarantined,
+    )
+
+
+@app.post("/api/mes/mis_glaze/promote")
+def api_mis_glaze_promote(
+    body: MisGlazeBody,
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """乙：扣留条件齐了才原子升正。"""
+    user = _user(authorization, x_token, write=True)
+    return mis_glaze.promote_hold(conn(), body.run_no, user["username"])
+
+
+@app.get("/api/mes/mis_glaze/audit")
+def api_mis_glaze_audit(
+    authorization: str | None = Header(default=None),
+    x_token: str | None = Header(default=None),
+):
+    """审计两路账：active_claims 必须为 1，退车账与扣留匣不得同时算数。"""
+    _user(authorization, x_token)
+    return mis_glaze.audit(conn())
 
 
 @app.get("/api/mes/reclaim")

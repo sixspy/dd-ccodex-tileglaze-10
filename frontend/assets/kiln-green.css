@@ -155,3 +155,10 @@ table.mes-data tr.expanded-row td {
   cursor: pointer;
 }
 .err { color: var(--danger); font-size: 0.85rem; margin-top: 0.5rem; }
+
+/* tileglaze-10 错釉红态：错釉车不得显示成可烧假绿 */
+table.mes-data tr.row-mis-glaze td { border-left: 3px solid var(--danger); }
+table.mes-data tr.row-mis-glaze td:first-child { color: var(--danger); }
+table.mes-data tr.row-false-green { background: rgba(232, 93, 93, 0.18); }
+table.mes-data tr.row-false-green td { color: var(--danger); font-weight: 600; }
+.status-pill.returned, .status-pill.qc_hold { border-color: var(--danger); color: var(--danger); }

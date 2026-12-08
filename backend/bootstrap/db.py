@@ -42,6 +42,7 @@ SCHEMA = [
         last_run_id INTEGER,
         load_status TEXT DEFAULT 'idle',
         sweep_note TEXT,
+        glaze_code_actual TEXT,
         updated_at TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS spray_booths (
@@ -100,6 +101,25 @@ SCHEMA = [
         payload TEXT,
         promoted INTEGER DEFAULT 0
     )""",
+    """CREATE TABLE IF NOT EXISTS mis_glaze_claims (
+        id INTEGER PRIMARY KEY,
+        run_no TEXT NOT NULL,
+        car_no TEXT,
+        path TEXT NOT NULL,
+        operator TEXT,
+        state TEXT NOT NULL DEFAULT 'active',
+        promoted INTEGER DEFAULT 0,
+        detail TEXT,
+        created_at TEXT,
+        updated_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS mutex_locks (
+        id INTEGER PRIMARY KEY,
+        lock_name TEXT UNIQUE NOT NULL,
+        owner TEXT NOT NULL,
+        holder TEXT,
+        created_at TEXT
+    )""",
     """CREATE TABLE IF NOT EXISTS stamp_rows (
         id INTEGER PRIMARY KEY,
         run_id INTEGER,
@@ -132,10 +152,18 @@ def bootstrap() -> sqlite3.Connection:
     conn = connect()
     for sql in SCHEMA:
         conn.execute(sql)
+    _migrate(conn)
     conn.commit()
     if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         seed(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """老库补列（CREATE TABLE IF NOT EXISTS 不会给既有表加列）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(kiln_cars)").fetchall()}
+    if "glaze_code_actual" not in cols:
+        conn.execute("ALTER TABLE kiln_cars ADD COLUMN glaze_code_actual TEXT")
 
 
 def seed(conn: sqlite3.Connection) -> None:

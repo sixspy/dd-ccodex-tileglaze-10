@@ -49,6 +49,91 @@ def pressure_flag(conn: sqlite3.Connection, car_no: str, ok: bool) -> dict[str, 
     conn.commit()
     return get_car(conn, car_no)
 
+
+def _has_active_mis(conn: sqlite3.Connection, car_no: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM mis_glaze_claims "
+        "WHERE car_no=? AND state='active' AND path='return'",
+        (car_no,),
+    ).fetchone()
+    return row is not None
+
+
+def is_in_kiln(conn: sqlite3.Connection, car_no: str) -> bool:
+    """窑车是否仍在窑内：有 kiln_in 批次挂在车上且未被退车账注销。"""
+    car = get_car(conn, car_no)
+    if _has_active_mis(conn, car_no):
+        return False
+    if car.get("load_status") in ("returned", "held"):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM glaze_runs WHERE car_no=? AND status='kiln_in'", (car_no,)
+    ).fetchone()
+    return row is not None
+
+
+def is_held(conn: sqlite3.Connection, car_no: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM mis_glaze_claims WHERE car_no=? AND state='active' AND path='hold'",
+        (car_no,),
+    ).fetchone()
+    return row is not None
+
+
+def _has_unresolved_mis(conn: sqlite3.Connection, car_no: str) -> bool:
+    """车上在窑批次釉号与车上实际釉不一致，且尚未退车/扣留。"""
+    row = conn.execute(
+        """SELECT 1 FROM glaze_runs r JOIN kiln_cars c ON c.car_no=r.car_no
+           WHERE r.car_no=? AND r.status='kiln_in'
+             AND c.glaze_code_actual IS NOT NULL AND c.glaze_code_actual<>''
+             AND r.glaze_code IS NOT NULL AND r.glaze_code<>c.glaze_code_actual""",
+        (car_no,),
+    ).fetchone()
+    return row is not None
+
+
+def is_burnable(conn: sqlite3.Connection, car_no: str) -> bool:
+    """可烧 = 在窑 且 错釉已处置（未退/未扣）都未拦。"""
+    if _has_unresolved_mis(conn, car_no):
+        return False
+    return is_in_kiln(conn, car_no) and not is_held(conn, car_no)
+
+
+def burn_state(conn: sqlite3.Connection, car_no: str) -> str:
+    """窑车烧成态：active / in_kiln_blocked / returned / held / idle。"""
+    car = get_car(conn, car_no)
+    if _has_active_mis(conn, car_no) or car.get("load_status") == "returned":
+        return "returned"
+    if is_held(conn, car_no) or car.get("load_status") == "held":
+        return "held"
+    if is_in_kiln(conn, car_no):
+        return "in_kiln_blocked"
+    return "idle"
+
+
+def describe_burn(conn: sqlite3.Connection, car_no: str) -> dict[str, Any]:
+    """前端窑车页引用：错釉红态、可烧、假绿判定（只读汇总）。"""
+    car = get_car(conn, car_no)
+    return {
+        "car_no": car_no,
+        "load_status": car.get("load_status"),
+        "glaze_code_actual": car.get("glaze_code_actual"),
+        "in_kiln": is_in_kiln(conn, car_no),
+        "held": is_held(conn, car_no),
+        "burnable": is_burnable(conn, car_no),
+        "false_green": is_burnable(conn, car_no) and bool(car.get("pressure_ok")),
+        "state": burn_state(conn, car_no),
+    }
+
+
+def guard_next_load(conn: sqlite3.Connection, car_no: str) -> dict[str, Any]:
+    """错釉未清前禁装下一车（不覆盖 clean_next_stub 的清扫闸）。"""
+    if is_held(conn, car_no):
+        return {"ok": False, "code": "mis_glaze_held", "message": "错釉影子扣留未升正，禁装下一车"}
+    if _has_active_mis(conn, car_no):
+        return {"ok": False, "code": "mis_glaze_returned", "message": "整车退回已记账，须清扫后重装"}
+    return {"ok": True, "code": "mis_glaze_clear", "message": "无错釉占用"}
+
 def car_hint_0(ctx: dict[str, object] | None = None) -> dict[str, object]:
     """kiln_cars 领域提示 #0，供 policy/总览引用。"""
     base = ctx or {}

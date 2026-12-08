@@ -52,6 +52,14 @@ def get_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     return dict(row)
 
 
+def get_run_by_no(conn: sqlite3.Connection, run_no: str) -> dict[str, Any]:
+    cur = conn.execute("SELECT * FROM glaze_runs WHERE run_no=?", (run_no,))
+    row = cur.fetchone()
+    if not row:
+        raise KeyError(f"批次{run_no}不存在")
+    return dict(row)
+
+
 def get_run_detail(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     from backend.mes import mes_validators
 

@@ -61,6 +61,7 @@
         "pressure_ok": 1,
         "load_status": "loaded",
         "sweep_note": "班前清扫完成",
+        "glaze_code_actual": "GZ-Jade-07",
         "updated_at": "2026-12-04T05:30:00+00:00"
       }
     },

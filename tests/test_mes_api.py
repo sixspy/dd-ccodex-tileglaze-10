@@ -69,7 +69,11 @@ def test_stubs():
     assert r.status_code == 200
     items = r.json()["items"]
     assert len(items) == 15
-    assert all(i.get("stub") for i in items)
+    # tileglaze-10 之后 mis_glaze 已接通；其余 14 处仍是空桩
+    open_stubs = [i for i in items if i.get("stub")]
+    assert len(open_stubs) == 14
+    mis = next(i for i in items if i["module"] == "mis_glaze_stub")
+    assert mis["implemented"] is True
 
 
 def test_login_fail():
